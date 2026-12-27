@@ -87,6 +87,11 @@ const en = {
   "tpl.save": "Save template",
   "tpl.saved": "Template saved ({n} files).",
   "tpl.serverTooOld": "The server does not support templates yet (update the osynced server).",
+  "settings.fileTimes": "Send file times",
+  "settings.fileTimesDesc": "Once: creation and change dates of all files, so the year graph on the server also shows the time before syncing. New files send theirs automatically.",
+  "times.sending": "Sending file times …",
+  "times.sent": "File times stored for {n} files.",
+  "times.serverTooOld": "The server does not support file times yet (update the osynced server).",
   "activity.empty": "Nothing has been transferred since Obsidian started.",
   "activity.legend": "↑ uploaded · ↓ downloaded · ↕ merged · ✕ deleted · ⚠ conflict/error",
 };
@@ -168,6 +173,11 @@ const de: Partial<Record<Key, string>> = {
   "tpl.save": "Vorlage speichern",
   "tpl.saved": "Vorlage gespeichert ({n} Dateien).",
   "tpl.serverTooOld": "Der Server kann noch keine Vorlagen (osynced-Server aktualisieren).",
+  "settings.fileTimes": "Dateizeiten senden",
+  "settings.fileTimesDesc": "Einmalig: Anlage- und Änderungsdatum aller Dateien, damit die Jahresgrafik am Server auch die Zeit vor dem Sync zeigt. Neue Dateien schicken ihre automatisch mit.",
+  "times.sending": "Sende Dateizeiten …",
+  "times.sent": "Dateizeiten für {n} Dateien gespeichert.",
+  "times.serverTooOld": "Der Server kann noch keine Dateizeiten (osynced-Server aktualisieren).",
   "activity.empty": "Seit dem Start von Obsidian wurde noch nichts übertragen.",
   "activity.legend": "↑ hochgeladen · ↓ heruntergeladen · ↕ zusammengeführt · ✕ gelöscht · ⚠ Konflikt/Fehler",
 };

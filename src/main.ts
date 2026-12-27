@@ -14,8 +14,6 @@ interface Data {
   binding: string;
   lastSeq: number;
   files: Record<string, FileState>;
-  /** Binding for which the file times were sent (once per server + vault, see sendFileTimesOnce). */
-  timesSent?: string;
 }
 interface Change { seq: number; path: string; rev: number; hash: string | null; size: number }
 interface ChangesResponse { changes: Change[]; latest: number; more: boolean }
@@ -66,7 +64,6 @@ export default class OSync extends Plugin {
       binding: saved.binding ?? "",
       lastSeq: saved.lastSeq ?? 0,
       files: saved.files ?? {},
-      timesSent: saved.timesSent,
     };
     this.status = this.addStatusBarItem();
     this.status.addClass("mod-clickable");
@@ -305,42 +302,39 @@ export default class OSync extends Plugin {
       this.persist();
       if (ok) this.lastSync = Date.now();
       this.setStatus(ok ? "idle" : "offline");
-      if (ok && this.data.timesSent !== this.data.binding) void this.sendFileTimesOnce();
+      if (this.freshUploads.size) {
+        const fresh = [...this.freshUploads];
+        this.freshUploads.clear();
+        void this.sendFileTimes(fresh).catch((e) => console.warn("osynced file times", e));
+      }
       if (ok && this.runDown.length === 1) this.flash(t("status.downFile", { file: this.runDown[0].split("/").pop() ?? "" }));
       else if (ok && this.runDown.length > 1) this.flash(t("status.downMany", { n: this.runDown.length }));
     }
   }
 
-  /** Once per server + vault, after a clean sync: creation and change times of the synced files, so
-   *  the server's year graph also shows the time before this vault was synced. Later changes reach
-   *  the server live; the server ignores times after it first saw a file. */
-  /** Tried in this session already (an older server answers 404: retry on the next start only). */
-  private timesTried = "";
-  private async sendFileTimesOnce() {
-    const binding = this.data.binding;
-    if (this.timesTried === binding) return;
-    this.timesTried = binding;
-    try {
-      const files = this.app.vault.getFiles()
-        .filter((f) => this.data.files[f.path]?.hash)
-        .map((f) => ({ path: f.path, ctime: Math.floor(Math.min(f.stat.ctime, f.stat.mtime) / 1000), mtime: Math.floor(f.stat.mtime / 1000) }));
-      const r = await requestUrl({
-        url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/file-times`,
-        method: "PUT",
-        headers: { Authorization: `Bearer ${this.data.settings.token}` },
-        contentType: "application/json",
-        body: JSON.stringify({ files }),
-        throw: false,
-      });
-      if (r.status === 200 && this.data.binding === binding) {
-        this.data.timesSent = binding;
-        this.persist();
-      } else if (r.status !== 404 && r.status !== 405) {
-        console.warn("osynced file times", r.status, r.text); // older servers (404/405): retry next start
-      }
-    } catch (e) {
-      console.warn("osynced file times", e);
-    }
+  /** Files this device uploaded as new (rev 1 on the server) since the last round. */
+  private freshUploads = new Set<string>();
+
+  /** Creation and change times for the server's year graph. Sent automatically only for files this
+   *  device uploads as new; all at once only from the settings button. The server keeps only times
+   *  from before it first saw a file and merges devices (earliest creation), so repeating is harmless.
+   *  Returns the number of files the server stored times for. */
+  async sendFileTimes(paths?: string[]): Promise<number> {
+    const files = (paths ? paths.map((p) => this.app.vault.getFileByPath(p)) : this.app.vault.getFiles())
+      .filter((f): f is TFile => !!f && !!this.data.files[f.path]?.hash)
+      .map((f) => ({ path: f.path, ctime: Math.floor(Math.min(f.stat.ctime, f.stat.mtime) / 1000), mtime: Math.floor(f.stat.mtime / 1000) }));
+    if (!files.length) return 0;
+    const r = await requestUrl({
+      url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/file-times`,
+      method: "PUT",
+      headers: { Authorization: `Bearer ${this.data.settings.token}` },
+      contentType: "application/json",
+      body: JSON.stringify({ files }),
+      throw: false,
+    });
+    if (r.status === 404 || r.status === 405) throw new Error(t("times.serverTooOld"));
+    if (r.status >= 400) throw new Error(`${r.status} ${r.text}`);
+    return (r.json as { stored: number }).stored;
   }
 
   // ---- server --------------------------------------------------------------------------
@@ -436,6 +430,7 @@ export default class OSync extends Plugin {
         } else {
           this.log("↑", path);
         }
+        if (r.rev === 1 && !st) this.freshUploads.add(path);
         this.data.files[path] = { rev: r.rev, hash: r.hash };
       } else if (st?.hash) {
         const r = (await this.api("DELETE", `/v1/${vault}/file`, { path, base_rev: st.rev })).json as DeleteResponse;
@@ -639,6 +634,18 @@ class OSyncSettings extends PluginSettingTab {
         desc: t("settings.templateDesc"),
         visible: connected,
         action: () => this.plugin.openTemplate(),
+      },
+      {
+        name: t("settings.fileTimes"),
+        desc: t("settings.fileTimesDesc"),
+        visible: connected,
+        action: () => {
+          new Notice(t("times.sending"));
+          this.plugin.sendFileTimes().then(
+            (n) => new Notice(t("times.sent", { n })),
+            (e) => new Notice(`${NAME}: ${(e as Error).message ?? String(e)}`),
+          );
+        },
       },
       {
         name: t("settings.disconnect"),
