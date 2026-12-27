@@ -611,10 +611,12 @@ class OSyncSettings extends PluginSettingTab {
         visible: connected,
         // Rendered by hand so the status stays live while the tab is open (desc alone is a snapshot).
         render: (setting) => {
-          const paint = () => setting.setDesc(t("settings.connectedDesc", {
-            device: this.plugin.data.settings.deviceName || t("settings.thisDevice"),
-            status: this.plugin.statusText,
-          }));
+          const paint = (): void => {
+            setting.setDesc(t("settings.connectedDesc", {
+              device: this.plugin.data.settings.deviceName || t("settings.thisDevice"),
+              status: this.plugin.statusText,
+            }));
+          };
           setting.setName(t("settings.connected"));
           paint();
           this.plugin.statusListeners.add(paint);
