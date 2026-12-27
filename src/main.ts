@@ -2,6 +2,7 @@
 // "my version, based on rev N", writes back what the server returns and applies remote changes.
 
 import { NAME, t } from "./i18n";
+import { TemplateModal } from "./template";
 import {
   App, Editor, Modal, Notice, Platform, Plugin, PluginSettingTab, SettingDefinitionItem, TAbstractFile, TFile, TFolder, normalizePath, requestUrl,
 } from "obsidian";
@@ -64,6 +65,15 @@ export default class OSync extends Plugin {
     this.addSettingTab(new OSyncSettings(this.app, this));
 
     this.addCommand({ id: "sync-now", name: t("cmd.sync"), callback: () => this.fullSync() });
+    this.addCommand({
+      id: "save-settings-template",
+      name: t("cmd.template"),
+      checkCallback: (checking) => {
+        if (!this.configured()) return false;
+        if (!checking) this.openTemplate();
+        return true;
+      },
+    });
     this.addCommand({
       id: "conflict-keep-this",
       name: t("cmd.keepThis"),
@@ -164,6 +174,22 @@ export default class OSync extends Plugin {
       modal.finish(err === "access_denied" ? t("pair.denied") : t("pair.expired"));
       return;
     }
+  }
+
+  /** Snapshot this device's settings as the vault's template for new devices (never synced back). */
+  openTemplate() {
+    new TemplateModal(this.app, async (files) => {
+      const r = await requestUrl({
+        url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/template`,
+        method: "PUT",
+        headers: { Authorization: `Bearer ${this.data.settings.token}` },
+        contentType: "application/json",
+        body: JSON.stringify({ files }),
+        throw: false,
+      });
+      if (r.status === 404 || r.status === 405) throw new Error(t("tpl.serverTooOld"));
+      if (r.status >= 400) throw new Error(`${r.status} ${r.text}`);
+    }).open();
   }
 
   async unpair() {
@@ -551,6 +577,12 @@ class OSyncSettings extends PluginSettingTab {
           void this.plugin.fullSync();
           new Notice(t("notice.syncing"));
         },
+      },
+      {
+        name: t("settings.template"),
+        desc: t("settings.templateDesc"),
+        visible: connected,
+        action: () => this.plugin.openTemplate(),
       },
       {
         name: t("settings.disconnect"),
