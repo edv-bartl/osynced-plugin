@@ -9,7 +9,14 @@ import {
 
 interface Settings { server: string; token: string; vault: string; deviceName: string }
 interface FileState { rev: number; hash: string | null }
-interface Data { settings: Settings; binding: string; lastSeq: number; files: Record<string, FileState> }
+interface Data {
+  settings: Settings;
+  binding: string;
+  lastSeq: number;
+  files: Record<string, FileState>;
+  /** Binding for which the file times were sent (once per server + vault, see sendFileTimesOnce). */
+  timesSent?: string;
+}
 interface Change { seq: number; path: string; rev: number; hash: string | null; size: number }
 interface ChangesResponse { changes: Change[]; latest: number; more: boolean }
 interface PutResponse { rev: number; seq: number; hash: string; merged: boolean; conflicts: number; stale?: boolean }
@@ -48,6 +55,8 @@ export default class OSync extends Plugin {
   private runDown: string[] = [];
   private flashTimer: number | null = null;
   statusText = "";
+  /** Live views of the status text (the settings row); called on every status change. */
+  statusListeners = new Set<() => void>();
   private saveTimer: number | null = null;
 
   async onload() {
@@ -57,6 +66,7 @@ export default class OSync extends Plugin {
       binding: saved.binding ?? "",
       lastSeq: saved.lastSeq ?? 0,
       files: saved.files ?? {},
+      timesSent: saved.timesSent,
     };
     this.status = this.addStatusBarItem();
     this.status.addClass("mod-clickable");
@@ -114,6 +124,7 @@ export default class OSync extends Plugin {
   async start() {
     this.closeWs();
     if (!this.configured()) { this.setStatus("setup"); return; }
+    this.setStatus("busy");
     const binding = `${this.server()}|${this.data.settings.vault}`;
     if (this.data.binding !== binding) {
       this.data.binding = binding;
@@ -210,6 +221,7 @@ export default class OSync extends Plugin {
     }[s];
     this.statusText = text;
     this.status.setText(text);
+    this.statusListeners.forEach((f) => f());
     this.status.setAttr("aria-label", t("status.tooltip"));
   }
 
@@ -293,8 +305,41 @@ export default class OSync extends Plugin {
       this.persist();
       if (ok) this.lastSync = Date.now();
       this.setStatus(ok ? "idle" : "offline");
+      if (ok && this.data.timesSent !== this.data.binding) void this.sendFileTimesOnce();
       if (ok && this.runDown.length === 1) this.flash(t("status.downFile", { file: this.runDown[0].split("/").pop() ?? "" }));
       else if (ok && this.runDown.length > 1) this.flash(t("status.downMany", { n: this.runDown.length }));
+    }
+  }
+
+  /** Once per server + vault, after a clean sync: creation and change times of the synced files, so
+   *  the server's year graph also shows the time before this vault was synced. Later changes reach
+   *  the server live; the server ignores times after it first saw a file. */
+  /** Tried in this session already (an older server answers 404: retry on the next start only). */
+  private timesTried = "";
+  private async sendFileTimesOnce() {
+    const binding = this.data.binding;
+    if (this.timesTried === binding) return;
+    this.timesTried = binding;
+    try {
+      const files = this.app.vault.getFiles()
+        .filter((f) => this.data.files[f.path]?.hash)
+        .map((f) => ({ path: f.path, ctime: Math.floor(Math.min(f.stat.ctime, f.stat.mtime) / 1000), mtime: Math.floor(f.stat.mtime / 1000) }));
+      const r = await requestUrl({
+        url: `${this.server()}/v1/${encodeURIComponent(this.data.settings.vault)}/file-times`,
+        method: "PUT",
+        headers: { Authorization: `Bearer ${this.data.settings.token}` },
+        contentType: "application/json",
+        body: JSON.stringify({ files }),
+        throw: false,
+      });
+      if (r.status === 200 && this.data.binding === binding) {
+        this.data.timesSent = binding;
+        this.persist();
+      } else if (r.status !== 404 && r.status !== 405) {
+        console.warn("osynced file times", r.status, r.text); // older servers (404/405): retry next start
+      }
+    } catch (e) {
+      console.warn("osynced file times", e);
     }
   }
 
@@ -569,6 +614,17 @@ class OSyncSettings extends PluginSettingTab {
         name: t("settings.connected"),
         desc: t("settings.connectedDesc", { device: s.deviceName || t("settings.thisDevice"), status: this.plugin.statusText }),
         visible: connected,
+        // Rendered by hand so the status stays live while the tab is open (desc alone is a snapshot).
+        render: (setting) => {
+          const paint = () => setting.setDesc(t("settings.connectedDesc", {
+            device: this.plugin.data.settings.deviceName || t("settings.thisDevice"),
+            status: this.plugin.statusText,
+          }));
+          setting.setName(t("settings.connected"));
+          paint();
+          this.plugin.statusListeners.add(paint);
+          return () => { this.plugin.statusListeners.delete(paint); };
+        },
       },
       {
         name: t("settings.syncNow"),
